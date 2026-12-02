@@ -9,7 +9,17 @@ import pygame.mixer
 
 VOICE = "en-US-AriaNeural"
 
-pygame.mixer.init()
+def _init_mixer() -> bool:
+    try:
+        pygame.mixer.init()
+        return True
+    except Exception as e:
+        print(f"[voice] Audio output unavailable ({e}); NOVA's replies will only be printed.")
+        return False
+
+
+# No speakers/headphones must not stop NOVA from starting.
+_MIXER_OK = _init_mixer()
 _tmp_file = os.path.join(tempfile.gettempdir(), "nova_tts.mp3")
 
 
@@ -18,7 +28,12 @@ async def _generate(text: str):
 
 
 def speak(text: str):
+    global _MIXER_OK
     print("Nova:", text)
+    if not _MIXER_OK:
+        _MIXER_OK = _init_mixer()      # e.g. headphones plugged in since startup
+        if not _MIXER_OK:
+            return
     try:
         asyncio.run(_generate(text))
         pygame.mixer.music.load(_tmp_file)
@@ -34,6 +49,7 @@ def listen() -> str:
     r = sr.Recognizer()
     r.pause_threshold       = 1.5
     r.non_speaking_duration = 0.6
+    r.operation_timeout     = 10   # a stalled Google STT request must not hang the loop
 
     try:
         # Inside the try so a silent mic (WaitTimeoutError) returns "" instead

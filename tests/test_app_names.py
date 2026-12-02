@@ -159,3 +159,47 @@ def test_blocklist_overrides_builtins_and_index(actions_mod, monkeypatch):
 @pytest.mark.parametrize("name", ["notepad", "netflix", "scrcpy", "regex tool", "formatter"])
 def test_similar_names_are_not_blocked(actions_mod, name):
     assert actions_mod.is_blocked_app(name) is False
+
+
+# ── Close-app strategy 3: misses fail, browsers are never killed ───────────
+def test_powershell_close_skips_browsers_and_fails_on_no_match(actions_mod):
+    actions_mod._close_app("spotify")
+    script = actions_mod._spawned[-1][1][-1]
+    assert "-notcontains $_.ProcessName" in script and "'chrome'" in script and "'msedge'" in script
+    assert "exit 1" in script
+    assert actions_mod._close_app("spotify") is False   # fake run returns 1 everywhere
+
+
+# ── Websites ───────────────────────────────────────────────────────────────
+@pytest.mark.parametrize("given, opened", [
+    ("reddit.com", "https://reddit.com"),
+    ("HTTPS://Example.com/a?b=1", "HTTPS://Example.com/a?b=1"),
+    ("http://localhost:8000", "http://localhost:8000"),
+    ("httpx.exe", "https://httpx.exe"),       # used to reach ShellExecute as a bare file name
+])
+def test_open_website_only_opens_http_urls(actions_mod, monkeypatch, given, opened):
+    seen = []
+    monkeypatch.setattr(actions_mod.webbrowser, "open", seen.append)
+    assert actions_mod._open_website(given) is True and seen == [opened]
+
+
+@pytest.mark.parametrize("given", ["", "   ", "evil site.com", "https://", "http:// x"])
+def test_open_website_rejects_non_urls(actions_mod, monkeypatch, given):
+    seen = []
+    monkeypatch.setattr(actions_mod.webbrowser, "open", seen.append)
+    assert actions_mod._open_website(given) is False and seen == []
+
+
+# ── Volume params ──────────────────────────────────────────────────────────
+@pytest.mark.parametrize("param, default, expected", [
+    ("50", 20, 50), ("50%", 20, 50), ("30 percent", 20, 30), (" 70 ", 20, 70),
+    ("150", 50, 100), ("fifty", 20, 20), (None, 20, 20), ("", 50, 50),
+])
+def test_percent_parsing(actions_mod, param, default, expected):
+    assert actions_mod._percent(param, default) == expected
+
+
+def test_set_volume_with_percent_sign(actions_mod, monkeypatch):
+    levels = []
+    monkeypatch.setattr(actions_mod, "_vol_set", levels.append)
+    assert actions_mod.execute("set_volume", "35%") is True and levels == [35]

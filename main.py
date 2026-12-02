@@ -48,6 +48,15 @@ KNOWN_ACTIONS = (
     EMAIL_CALENDAR_ACTIONS
 )
 
+# Gated actions go straight to their confirmation question: the LLM's own line
+# ("Restarting your PC.") would announce something that hasn't been approved.
+GATED_ACTIONS = set(DANGEROUS_ACTIONS) | DELETE_ACTIONS | {"email_send"}
+
+# A listen() that returns "" faster than this never reached the microphone
+# (a real silence timeout takes ~10s), so back off instead of spinning.
+MIC_FAIL_FAST_S = 1.0
+MIC_RETRY_S     = 2.0
+
 CONFIRM_WORDS = {
     "yes", "yeah", "yep", "confirm", "do it",
     "go ahead", "sure", "correct", "right", "proceed", "okay",
@@ -100,6 +109,10 @@ def nova_speak(text: str):
 
 
 def ask_confirm(prompt: str) -> bool:
+    if server.is_muted():
+        # Don't open a muted mic. (Typed confirmation needs the real server.py.)
+        nova_speak("The mic is muted, so I can't hear a yes. Cancelled.")
+        return False
     nova_speak(prompt)
     server.broadcast("LISTENING")
     response = listen()
@@ -107,6 +120,20 @@ def ask_confirm(prompt: str) -> bool:
     if not confirmed:
         nova_speak("Cancelled.")
     return confirmed
+
+
+# Bumped every time NOVA starts handling a command. A listen() that began before
+# the bump may have recorded NOVA's own voice (or overlapped a typed command),
+# so whatever it heard is dropped instead of queued as a new command.
+_busy_epoch = 0
+_epoch_lock = threading.Lock()
+
+
+def _begin_busy(busy: threading.Event):
+    global _busy_epoch
+    with _epoch_lock:
+        _busy_epoch += 1
+        busy.set()
 
 
 def _ui_url() -> str:
@@ -138,7 +165,7 @@ def run():
         if not command:
             continue
 
-        busy.set()
+        _begin_busy(busy)
         try:
             should_stop = _process_command(command)
         finally:
@@ -153,23 +180,43 @@ def _voice_loop(busy: threading.Event):
     or a command is currently being processed) and drops recognized speech
     onto the same queue typed commands go into."""
     while True:
-        if server.is_muted():
-            server.broadcast("MUTED")
-            time.sleep(0.25)
-            continue
+        _voice_step(busy)
 
+
+def _voice_step(busy: threading.Event):
+    """One pass of the voice loop. The broadcasts are unchanged from before."""
+    if server.is_muted():
+        server.broadcast("MUTED")
+        time.sleep(0.25)
+        return
+
+    with _epoch_lock:
         if busy.is_set():
-            time.sleep(0.1)
-            continue
+            started_epoch = None
+        else:
+            started_epoch = _busy_epoch
+    if started_epoch is None:
+        time.sleep(0.1)
+        return
 
-        server.broadcast("LISTENING")
-        try:
-            command = listen()
-        except Exception:
-            continue
+    server.broadcast("LISTENING")
+    started = time.monotonic()
+    try:
+        command = listen()
+    except Exception:
+        return
 
-        if command:
+    if not command and time.monotonic() - started < MIC_FAIL_FAST_S:
+        print(f"[main] Microphone unavailable; retrying in {MIC_RETRY_S:.0f}s")
+        time.sleep(MIC_RETRY_S)
+        return
+
+    with _epoch_lock:
+        stale = busy.is_set() or _busy_epoch != started_epoch
+        if command and not stale:
             server.COMMAND_QUEUE.put(command)
+    if command and stale:
+        print(f"[main] Dropped speech heard while NOVA was busy: {command!r}")
 
 
 def _process_command(command: str) -> bool:
@@ -200,15 +247,19 @@ def _handle_command(command: str) -> bool:
         nova_speak("Shutting down. Goodbye.")
         return True
 
-    if spoken:
-        nova_speak(spoken)
-
     if not action:
+        if spoken:
+            nova_speak(spoken)
         return False
 
     if action not in KNOWN_ACTIONS:
+        # Don't announce something that won't happen.
         print(f"[main] Ignoring unknown action: {action}")
+        nova_speak("Sorry, I don't know how to do that yet.")
         return False
+
+    if spoken and action not in GATED_ACTIONS:
+        nova_speak(spoken)
 
     # ── Confirmation gates ──────────────────────────────────────────────
     if action in DANGEROUS_ACTIONS:

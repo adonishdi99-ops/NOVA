@@ -105,3 +105,38 @@ def test_ui_url_is_absolute_and_independent_of_cwd(main_mod, tmp_path, monkeypat
     assert url.startswith("file:///") and url.endswith("/UI.html")
     expected = Path(main_mod.__file__).resolve().parent / "UI.html"
     assert expected.exists() and url == expected.as_uri()
+
+
+# ── M2: don't announce what hasn't happened ─────────────────────────────────
+def test_gated_action_skips_llm_line_and_asks_directly(main_mod):
+    _think_returns(main_mod, "Restarting your PC.", "system_restart", None)
+    main_mod._test_calls["listen"].append("no")
+    main_mod._handle_command("restart")
+    assert main_mod._test_calls["spoken"] == ["Are you sure you want to restart your PC?", "Cancelled."]
+
+
+def test_email_send_skips_llm_line(main_mod):
+    _think_returns(main_mod, "Sending your email.", "email_send", "a@b.com|Hi|Body")
+    main_mod._test_calls["listen"].append("no")
+    main_mod._handle_command("email a@b.com")
+    assert "Sending your email." not in main_mod._test_calls["spoken"]
+
+
+def test_unknown_action_is_reported_not_announced(main_mod):
+    _think_returns(main_mod, "Opening the portal.", "open_portal", None)
+    main_mod._handle_command("open the portal")
+    assert main_mod._test_calls["spoken"] == ["Sorry, I don't know how to do that yet."]
+    assert main_mod._test_calls["executed"] == []
+
+
+def test_normal_action_still_speaks_llm_line(main_mod):
+    _think_returns(main_mod, "Taking a screenshot.", "screenshot", None)
+    main_mod._handle_command("take a screenshot")
+    assert main_mod._test_calls["spoken"] == ["Taking a screenshot."]
+    assert main_mod._test_calls["executed"] == [("screenshot", None)]
+
+
+def test_plain_answer_still_spoken(main_mod):
+    _think_returns(main_mod, "Paris.", None, None)
+    main_mod._handle_command("capital of france")
+    assert main_mod._test_calls["spoken"] == ["Paris."]

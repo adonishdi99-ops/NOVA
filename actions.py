@@ -1,5 +1,6 @@
 # actions.py
 import os
+import re
 import time
 import shutil
 import subprocess
@@ -249,9 +250,13 @@ def _close_app(app_name: str) -> bool:
 
     # Strategy 3: PowerShell Stop-Process by partial window title.
     # The title is passed in an environment variable, never spliced into the script.
+    # Browsers are skipped (a tab titled "Spotify - YouTube" must not kill the
+    # browser), and the exit code is 1 when nothing matched, so a miss is a miss.
     ps_script = (
-        "Get-Process | Where-Object { $_.MainWindowTitle -like "
-        "('*' + $env:NOVA_CLOSE_TITLE + '*') } | Stop-Process -Force"
+        "$p = Get-Process | Where-Object { $_.MainWindowTitle -like "
+        "('*' + $env:NOVA_CLOSE_TITLE + '*') -and "
+        "@('chrome','msedge','firefox','brave','opera','iexplore') -notcontains $_.ProcessName }; "
+        "if ($p) { $p | Stop-Process -Force; exit 0 } else { exit 1 }"
     )
     result = subprocess.run(
         ["powershell", "-NoProfile", "-Command", ps_script],
@@ -267,8 +272,15 @@ def _close_app(app_name: str) -> bool:
 
 # ── Web & Search ───────────────────────────────────────────────────────────────
 def _open_website(url: str) -> bool:
-    if not url.startswith("http"):
+    url = (url or "").strip()
+    if not re.match(r"^https?://", url, re.IGNORECASE):
         url = "https://" + url
+    # On Windows webbrowser.open() hands the string to ShellExecute, so only
+    # a real http(s) URL with a host gets through (no files, no spaces).
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme.lower() not in ("http", "https") or not parts.hostname or re.search(r"\s", url):
+        print(f"[actions] Rejected website: {url!r}")
+        return False
     webbrowser.open(url)
     return True
 
@@ -322,6 +334,12 @@ SIMPLE_ACTIONS = {
 DANGEROUS_ACTIONS = {"system_restart", "system_shutdown", "system_sleep"}
 
 
+def _percent(param, default: int) -> int:
+    """First number in the param ("50", "50%", "50 percent"), clamped to 0-100."""
+    match = re.search(r"\d+", str(param or ""))
+    return max(0, min(100, int(match.group()))) if match else default
+
+
 def execute(action_name: str, param=None) -> bool:
     if action_name == "open_app"       and param: return _open_app(param)
     if action_name == "close_app"      and param: return _close_app(param)
@@ -329,14 +347,11 @@ def execute(action_name: str, param=None) -> bool:
     if action_name == "search_google"  and param: return _search_google(param)
     if action_name == "search_youtube" and param: return _search_youtube(param)
     if action_name == "volume_up":
-        amount = int(param) if param and str(param).isdigit() else 20
-        _vol_up(amount); return True
+        _vol_up(_percent(param, 20)); return True
     if action_name == "volume_down":
-        amount = int(param) if param and str(param).isdigit() else 20
-        _vol_down(amount); return True
+        _vol_down(_percent(param, 20)); return True
     if action_name == "set_volume":
-        level = int(param) if param and str(param).isdigit() else 50
-        _vol_set(level); return True
+        _vol_set(_percent(param, 50)); return True
     if action_name in SIMPLE_ACTIONS:
         result = SIMPLE_ACTIONS[action_name]()
         return result is not False

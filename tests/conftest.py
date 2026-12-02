@@ -1,3 +1,4 @@
+import queue
 import sys
 import types
 from pathlib import Path
@@ -24,11 +25,14 @@ def main_mod(monkeypatch):
     key and Windows. Tests drive main's logic through these stubs instead.
     """
     calls = {"spoken": [], "executed": [], "email_calendar": [], "listen": [],
-             "deleted_ids": [], "server_started": []}
+             "deleted_ids": [], "server_started": [], "broadcasts": [], "muted": False}
 
     stubs = {
-        "server": _module("server", broadcast=lambda *a, **k: None,
-                          start=lambda: calls["server_started"].append(True)),
+        "server": _module("server",
+                          broadcast=lambda *a, **k: calls["broadcasts"].append(a),
+                          start=lambda: calls["server_started"].append(True),
+                          is_muted=lambda: calls["muted"],
+                          COMMAND_QUEUE=queue.Queue()),
         "voice": _module(
             "voice",
             speak=lambda text: calls["spoken"].append(text),
